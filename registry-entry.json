@@ -1,0 +1,12 @@
+{
+  "package": "magpie-qwenwork-affiliate",
+  "name": "千问办公 QwenWork",
+  "providers": [
+    "qwenwork-affiliate",
+    "qwenwork-intl"
+  ],
+  "summary": {
+    "en": "QwenWork CN and international as independent providers, with existing-account reuse and unattended check-in on the CN side.",
+    "zh": "千问办公国内版与国际版各一个独立供应商；国内版能复用本机已有账号，签到自动完成。"
+  }
+}
