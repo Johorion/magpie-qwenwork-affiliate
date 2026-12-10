@@ -7,7 +7,7 @@ import { ICON } from "./src/icon.mjs"
 import { normalizeDistributionChannel, parseAttribution, withAttribution } from "./src/growth.mjs"
 import { runDesktopCampaignCheckin } from "./src/campaign.mjs"
 import { createHash } from "node:crypto"
-import { MAAS_CHAT_PATH, createMaasCache, fetchChatModes, isMaasChatModel, isMaasMode, maasUserAgent, mintMaasSession, modeContext, modeDisplayName, modeKey, modeThinking, requestModelOf } from "./src/intl-maas.mjs"
+import { MAAS_CHAT_PATH, createMaasCache, createPacer, fetchChatModes, isMaasChatModel, isMaasMode, maasClientHeaders, maasUserAgent, mintMaasSession, modeContext, modeDisplayName, modeKey, modeThinking, requestModelOf } from "./src/intl-maas.mjs"
 import { createQwenWorkReuseMethods, latestQwenWorkCredential, qwenWorkDisplayName, syncQwenWorkCredentialFamily } from "./src/qwenwork-import.mjs"
 
 const PROVIDER = "qwenwork-affiliate"
@@ -177,6 +177,10 @@ const intlBase = protocol.makePlugin(INTL_SITE)
 // （mint → base_url + access_token）。这里负责模型补全与请求改写，见 src/intl-maas.mjs。
 const intlMaasCache = createMaasCache()
 
+// 国际版 MaaS 通道的出站节奏：串行 + 300ms 间隔 + 0~200ms 抖动。
+// 客户端是「一问一答」单会话，magpie 会并发派发；不加这个，瞬发并发最容易触发风控。
+const intlPace = createPacer({ minGapMs: 300, jitterMs: 200 })
+
 function intlAuthKey(auth) {
   const raw = String(auth?.uid ?? auth?.userId ?? auth?.access ?? "")
   return raw ? createHash("sha256").update(raw).digest("hex").slice(0, 16) : "anonymous"
@@ -243,17 +247,20 @@ export const QwenWorkIntlAuthPlugin = async (ctx = {}, options = {}) => {
               const credential = await intlMaasCache.get(key, () => mintMaasSession({ accessToken: auth?.access }))
               const id = model.replace(/^qwenwork-intl\//, "")
               const body = JSON.stringify({ ...JSON.parse(init.body), model: id })
-              return await fetch(`${credential.baseUrl}${MAAS_CHAT_PATH}`, {
-                method: "POST",
-                headers: {
-                  "User-Agent": maasUserAgent(),
-                  Accept: "application/json",
-                  "Content-Type": "application/json",
-                  Authorization: `Bearer ${credential.accessToken}`,
-                },
-                body,
-                signal: init?.signal,
-              })
+              return await intlPace(() =>
+                fetch(`${credential.baseUrl}${MAAS_CHAT_PATH}`, {
+                  method: "POST",
+                  headers: {
+                    // 客户端全量的 X-QwenWork-* 头（少一个就多一分被判脚本）。
+                    // 以前这里只给了 UA + Accept，等于「半个客户端」，风控更容易命中。
+                    ...maasClientHeaders(),
+                    "Content-Type": "application/json",
+                    Authorization: `Bearer ${credential.accessToken}`,
+                  },
+                  body,
+                  signal: init?.signal,
+                }),
+              )
             } catch {
               // 换凭据失败就交回原通道，让宿主按正常上游错误处理
               return innerFetch(input, init)

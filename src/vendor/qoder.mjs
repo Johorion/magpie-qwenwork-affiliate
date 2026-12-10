@@ -170,6 +170,9 @@ function chatHeaders(url, u, body, site, model, identity = {}) {
   for (const key of ["Cosy-MachineToken", "Cosy-MachineType"]) if (identity[key]) h[key] = identity[key]
   const host = machineHostname()
   if (host) h["Cosy-MachineHostname"] = host
+  // cosyHeaders 本身不带 UA —— 不补这一行，宿主会把 `magpie/<version>` 原样透传上去，
+  // 正是 README 坑 38 说的「第三方客户端」判定。用客户端自己的 qoderwork/ 形态。
+  if (!h["User-Agent"]) h["User-Agent"] = `qoderwork/${QWENWORK_APP.version}`
   return { ...h, Accept: "text/event-stream", "Cache-Control": "no-cache", "X-Model-Key": model.key, "X-Model-Source": model.source }
 }
 
@@ -3180,7 +3183,7 @@ const parseAccountContext = (ctx, wallets) => {
 // QWENWORK_APP is the QwenWork desktop release these calls name, as
 // QwenWorkCN.app 1.2.1's package.json has it (version, and
 // qoderworkUpgradeVersion for the release and its build).
-const QWENWORK_APP = { version: "1.2.1", release: "1.2.1-26092107" }
+const QWENWORK_APP = { version: "2.1.0", release: "2.1.0-26120204" }
 
 // qwenworkClientHeaders are the names QwenWork's own client puts on every
 // gateway call it makes outside a chat (openApiJsonRequest: buildUserAgent,

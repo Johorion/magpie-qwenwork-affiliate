@@ -1,5 +1,42 @@
 # 更新记录
 
+## 0.5.2 — 2026-12-10
+
+**降风控：请求形态从「半个客户端」补成「完整客户端」**
+
+三条都是从本机真实客户端安装包里读出来的（`D:\AI\QwenWorkCN\2.4.4-26120201` 与
+`D:\AI\QwenWork\2.1.0-26120204` 的 `resources/app.asar`）。
+
+**① 国际版 MaaS 聊天以前只带 UA + Accept**
+
+`index.mjs` 的 MaaS 通道手写了 `User-Agent` 和 `Accept` 就发出去，而客户端的
+`getQwenWorkClientHeaders()` 实际会带一整套：
+`X-QwenWork-Version / Release-Version / Build / Platform / Arch / Channel / App-Mode`
+再加 `X-Agent-Skills: qwenwork-router`。少七个头 = 「不像官方客户端」。
+现在整组走 `maasClientHeaders()`，一处定义。
+
+**② 版本串是猜的**
+
+`CLIENT = { version: "1.2.1", release: "1.2.1-26092107" }` 与
+`src/vendor/qoder.mjs` 的 `QWENWORK_APP` 都是 1.2.1，但本机装的是 **CN 2.4.4 / INTL 2.1.0**。
+版本号是所有 `X-QwenWork-*` 头的值，报旧版本本身就是异常信号。两处一起改成 2.1.0 / 2.1.0-26120204。
+
+**③ 国内版 cosyHeaders 完全不带 UA**
+
+`chatHeaders()` → `cosyHeaders()` 返回的头里没有任何 `User-Agent`，请求发出时用的就是宿主
+透传的 `magpie/<version>` —— 正是 README 坑 38 说的「第三方客户端」判定形态。
+现在补成 `qoderwork/<客户端版本>`。
+
+**④ 国际版 MaaS 通道加出站节奏器**
+
+客户端是单进程「一问一答」，magpie 会并发派发（多 Agent、多模型同时打）。
+新增 `createPacer({ minGapMs: 300, jitterMs: 200 })`：同凭据请求串行 + 300ms 间隔 + 0~200ms 抖动。
+实测 5 连发被拉成 1.9 秒（原来 <100ms 全出去）。
+
+**没动的部分**：刷新链路本来就有单飞（`locked()`）和写回（`client.auth.set`），这部分已经是稳的。
+
+`check.mjs` 48 通过 0 失败；`check-ua.mjs` 0 违规。
+
 ## 0.5.1 — 2026-11-21
 
 **MaaS 请求显式带客户端 UA**

@@ -1,6 +1,6 @@
 {
   "name": "magpie-qwenwork-affiliate",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "千问办公的独立供应商，国内版与国际版各一个：本机已有账号可以直接复用，签到自动跑，签到本身就能领个人基础版与 500 月度积分；桌面客户端不用装。",
   "type": "module",
   "main": "./index.mjs",

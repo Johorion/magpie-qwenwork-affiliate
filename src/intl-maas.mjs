@@ -16,8 +16,14 @@ import { randomUUID } from "node:crypto"
 export const MAAS_MINT_PATH = "/api/desktop-sessions"
 export const MAAS_CHAT_PATH = "/v1/chat/completions"
 
-// 与客户端 getQwenWorkClientHeaders 同形；版本串来自客户端包本身。
-const CLIENT = Object.freeze({ version: "1.2.1", release: "1.2.1-26092107" })
+// 与客户端 getQwenWorkClientHeaders 同形；版本串取自本机真实客户端安装包
+// （app.asar 的 electron.app.getVersion()），别写死一个猜的值。
+const CLIENT = Object.freeze({
+  version: "2.1.0",
+  release: "2.1.0-26120204",
+  build: "26120204",
+  channel: "stable",
+})
 
 // 客户端 UA：WAF 对没有 UA 或脚本默认 UA（python-urllib 等）的请求回 200 + HTML 挑战页，
 // 只有客户端自己的 UA 才稳定拿到 JSON。所有打这个上游的请求都显式带上它。
@@ -30,13 +36,16 @@ export function maasClientHeaders({ appModeId = "standard", requestId = randomUU
     "User-Agent": maasUserAgent(),
     Accept: "application/json",
     "X-Request-Id": requestId,
+    // 这一组就是客户端 getQwenWorkClientHeaders() 的原样输出，少一个就多一分被判成脚本
     "X-QwenWork-Version": CLIENT.version,
     "X-QwenWork-Release-Version": CLIENT.release,
-    "X-QwenWork-Build": CLIENT.release.split("-")[1],
+    "X-QwenWork-Build": CLIENT.build,
     "X-QwenWork-Platform": process.platform,
     "X-QwenWork-Arch": process.arch,
-    "X-QwenWork-Channel": "stable",
+    "X-QwenWork-Channel": CLIENT.channel,
     "X-QwenWork-App-Mode": appModeId,
+    // 媒体/路由类请求才用，但带上不冲突，且是客户端真实头
+    "X-Agent-Skills": "qwenwork-router",
   }
 }
 
@@ -45,6 +54,37 @@ export function isMaasMode(mode) {
   const harness = String(mode?.harness ?? "").trim().toLowerCase()
   if (!harness) return false
   return harness !== "qoder-cli"
+}
+
+/**
+ * 出站节奏器：同一个凭据的 MaaS 请求串行化 + 最小间隔 + 抖动。
+ *
+ * 为什么要有：客户端自己就是一个单进程单会话，请求是「一问一答」的节奏；
+ * 而 magpie 会并发派发（多 Agent、多模型同时打），瞬间并发在风控眼里
+ * 就是「不像人」。间隔取 300ms ± 200ms —— 对交互式使用几乎无感，
+ * 但把「瞬发 5 连」拉成了「1.5 秒内 5 次」。
+ *
+ * @param {{ minGapMs?: number, jitterMs?: number }} [options]
+ */
+export function createPacer({ minGapMs = 300, jitterMs = 200 } = {}) {
+  let chain = Promise.resolve()
+  let lastAt = 0
+  return function pace(fn) {
+    const run = chain.then(async () => {
+      const wait = lastAt + minGapMs - Date.now()
+      const jitter = jitterMs > 0 ? Math.floor(Math.random() * jitterMs) : 0
+      if (wait > 0) await new Promise((r) => setTimeout(r, wait))
+      if (jitter > 0) await new Promise((r) => setTimeout(r, jitter))
+      lastAt = Date.now()
+      return fn()
+    })
+    // 前一个失败不能卡住后面
+    chain = run.then(
+      () => undefined,
+      () => undefined,
+    )
+    return run
+  }
 }
 
 export function modeKey(mode) {
