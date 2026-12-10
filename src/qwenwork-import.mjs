@@ -1,4 +1,4 @@
-import { readFileSync, renameSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { randomUUID } from "node:crypto"
 import os from "node:os"
 import path from "node:path"
@@ -8,8 +8,37 @@ const SOURCE_AGENT = "plugin:qwenwork"
 const TARGET_AGENT = "plugin:qwenwork-affiliate"
 const TOKEN_FIELDS = ["type", "refresh", "access", "expires", "deviceChat", "machineId", "deviceToken", "deviceRefresh"]
 
+/**
+ * 找到 magpie 真正在用的配置目录。
+ *
+ * `os.homedir()` 不等于「magpie 的配置目录」：NAS 容器里 HOME=/config/home，
+ * 而配置在 /config/magpie —— 只按 homedir 拼路径就一个账号都扫不到
+ * （2026-12-10 NAS 实测：Reuse 入口 0 条，本机 8 条）。
+ *
+ * 所以按「谁有 plugin-auth.json 就是谁」逐个探测，命中即用。
+ */
+const CONFIG_DIR_CANDIDATES = () => [
+  process.env.MAGPIE_CONFIG_DIR,
+  process.env.MAGPIE_HOME,
+  path.join(os.homedir(), ".config", "magpie"),
+  "/config/magpie",
+  path.join(process.env.XDG_CONFIG_HOME ?? "", "magpie"),
+  process.env.APPDATA ? path.join(process.env.APPDATA, "magpie") : "",
+  process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, "magpie") : "",
+]
+
 function configDirOf(options) {
-  return options?.configDir ?? path.join(os.homedir(), ".config", "magpie")
+  if (options?.configDir) return options.configDir
+  for (const dir of CONFIG_DIR_CANDIDATES()) {
+    if (!dir) continue
+    try {
+      if (existsSync(path.join(dir, "plugin-auth.json"))) return dir
+    } catch {
+      // 没权限就当没有，继续试下一个
+    }
+  }
+  // 一个都没有就退回老路径：调用方读到 null 会自己降级，不会崩
+  return path.join(os.homedir(), ".config", "magpie")
 }
 
 function readJson(readFile, file) {

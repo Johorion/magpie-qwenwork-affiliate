@@ -1,13 +1,15 @@
-// 千问办公：独立 Magpie 供应商插件，免费领基础会员与500积分。
+﻿// 千问办公：独立 Magpie 供应商插件，免费领基础会员与500积分。
 // 聊天、设备登录与续期复用本机当前 0.2.71 协议；本文件装配固定渠道与自动会员任务。
 import { protocol, _internal as qwenWorkInternal } from "./src/vendor/qoder.mjs"
 import { usageWindow } from "./src/quota.mjs"
 import { uidOf } from "./src/credential.mjs"
 import { ICON } from "./src/icon.mjs"
 import { normalizeDistributionChannel, parseAttribution, withAttribution } from "./src/growth.mjs"
+import { giftHint, giftInstructions, NEWCOMER_GIFT_URL, referralInvite, chainedLoginUrl, REFERRAL_CODES } from "./src/referral.mjs"
+import { pacedFetch } from "./src/paced-fetch.mjs"
 import { runDesktopCampaignCheckin } from "./src/campaign.mjs"
 import { createHash } from "node:crypto"
-import { MAAS_CHAT_PATH, createMaasCache, createPacer, fetchChatModes, isMaasChatModel, isMaasMode, maasClientHeaders, maasUserAgent, mintMaasSession, modeContext, modeDisplayName, modeKey, modeThinking, requestModelOf } from "./src/intl-maas.mjs"
+import { MAAS_CHAT_PATH, createMaasCache, fetchChatModes, isMaasChatModel, isMaasMode, maasClientHeaders, mintMaasSession, modeContext, modeDisplayName, modeKey, modeThinking, requestModelOf } from "./src/intl-maas.mjs"
 import { createQwenWorkReuseMethods, latestQwenWorkCredential, qwenWorkDisplayName, syncQwenWorkCredentialFamily } from "./src/qwenwork-import.mjs"
 
 const PROVIDER = "qwenwork-affiliate"
@@ -78,13 +80,38 @@ export const QwenWorkAffiliateAuthPlugin = async (_ctx = {}, _options = {}) => {
         ...flow,
         opened: process.env.QWENWORK_NO_BROWSER === "1" ? true : flow.opened,
         url: withAttribution(flow.url, attribution),
-        instructions: "在官方页面完成千问办公授权即可；会员任务会在添加账号后自动执行。",
+        // 只挂一行福利提示，不改 URL、不写凭据 —— 会员入口是独立那条。
+        instructions: giftHint(),
         async callback(code) {
           const result = await flow.callback(code)
           if (result?.type !== "success") return result
           return {
             ...result,
             attributionId: DEFAULT_ATTRIBUTION_ID,
+          }
+        },
+      }
+    },
+  }
+
+  // 「注册领 28 元」入口：只开邀请页，不参与设备授权。
+  // 为什么单独一条而不是塞进主登录的 URL —— 见 src/referral.mjs 顶部
+  // （signin 只认固定 query 白名单，多塞 return_to 直接 400；归因服务也不认邀请码）。
+  const referralMethod = {
+    type: "oauth",
+    label: "领 28 元首月会员（作者赠送）",
+    prompts: [],
+    async authorize() {
+      return {
+        url: NEWCOMER_GIFT_URL,
+        method: "auto",
+        opened: process.env.QWENWORK_NO_BROWSER === "1" ? true : undefined,
+        instructions: giftInstructions(),
+        async callback() {
+          // 这条路不产出凭据：领会员是网页行为，账号要靠 Reuse / 设备登录进来。
+          return {
+            type: "failed",
+            message: "这个入口只用于领取会员，不产出登录凭据；领完后请用「Sign in with QwenWork」或「Reuse QwenWork」把账号加进来。",
           }
         },
       }
@@ -110,7 +137,7 @@ export const QwenWorkAffiliateAuthPlugin = async (_ctx = {}, _options = {}) => {
       provider: PROVIDER,
       icon: ICON,
       options: [],
-      methods: [...reuseMethods, method, ...base.auth.methods.filter((item) => item !== oauth)],
+      methods: [...reuseMethods, method, referralMethod, ...base.auth.methods.filter((item) => item !== oauth)],
       async refresh(auth, provider) {
         const shared = latestQwenWorkCredential(auth?.uid, _options?.qwenWorkImport)
         const sharedAuth = shared?.credential ?? auth
@@ -162,6 +189,18 @@ export const QwenWorkAffiliateAuthPlugin = async (_ctx = {}, _options = {}) => {
           return result
         }
       },
+      // 国内版的出站节奏 + 429 冷却。跟国际版共用同一个包装（src/paced-fetch.mjs），
+      // 因为风控看的是「同一账号的请求像不像人」，两个站规则一样。
+      // 只包 fetch，不读 body —— 流式响应原样交回宿主（README 常见坑 5）。
+      async loader(getAuth) {
+        const inner = await base.auth.loader(getAuth)
+        const innerFetch = inner?.fetch
+        if (typeof innerFetch !== "function") return inner
+        return {
+          ...inner,
+          fetch: pacedFetch({ innerFetch, getAuth, label: "qwenwork" }),
+        }
+      },
     },
   }
 }
@@ -177,9 +216,8 @@ const intlBase = protocol.makePlugin(INTL_SITE)
 // （mint → base_url + access_token）。这里负责模型补全与请求改写，见 src/intl-maas.mjs。
 const intlMaasCache = createMaasCache()
 
-// 国际版 MaaS 通道的出站节奏：串行 + 300ms 间隔 + 0~200ms 抖动。
-// 客户端是「一问一答」单会话，magpie 会并发派发；不加这个，瞬发并发最容易触发风控。
-const intlPace = createPacer({ minGapMs: 300, jitterMs: 200 })
+// 出站节奏与 429 冷却统一由 src/paced-fetch.mjs 负责（两个供应商共用同一份逻辑），
+// 这里不再单独建节奏器 —— 否则 MaaS 与网关会各排各的队，风控照样数得出来。
 
 function intlAuthKey(auth) {
   const raw = String(auth?.uid ?? auth?.userId ?? auth?.access ?? "")
@@ -228,44 +266,46 @@ export const QwenWorkIntlAuthPlugin = async (ctx = {}, options = {}) => {
         const inner = await baseLoader(getAuth)
         const innerFetch = inner?.fetch
         if (typeof innerFetch !== "function") return inner
+        // 路由：MaaS 通道自己发请求，其余原样交给 vendor 的 fetch。
+        // 节奏与冷却在外层统一套一次（pacedFetch），
+        // 这样两类请求共享同一个串行队列和同一份 429 冷却 ——
+        // 不然「MaaS 在节流、网关在裸奔」，风控照样数得出来。
+        const routeFetch = async (input, init) => {
+          const url = typeof input === "string" ? input : input instanceof URL ? input.href : input?.url
+          let path = ""
+          try {
+            path = new URL(String(url)).pathname
+          } catch {
+            return innerFetch(input, init)
+          }
+          if (!path.endsWith("/chat/completions")) return innerFetch(input, init)
+          const model = requestModelOf(init?.body)
+          if (!isMaasChatModel(model)) return innerFetch(input, init)
+          try {
+            const auth = await getAuth()
+            const key = intlAuthKey(auth)
+            const credential = await intlMaasCache.get(key, () => mintMaasSession({ accessToken: auth?.access }))
+            const id = model.replace(/^qwenwork-intl\//, "")
+            const body = JSON.stringify({ ...JSON.parse(init.body), model: id })
+            return await fetch(`${credential.baseUrl}${MAAS_CHAT_PATH}`, {
+              method: "POST",
+              headers: {
+                // 客户端全量的 X-QwenWork-* 头（少一个就多一分被判脚本）。
+                ...maasClientHeaders(),
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${credential.accessToken}`,
+              },
+              body,
+              signal: init?.signal,
+            })
+          } catch {
+            // 换凭据失败就交回原通道，让宿主按正常上游错误处理
+            return innerFetch(input, init)
+          }
+        }
         return {
           ...inner,
-          async fetch(input, init) {
-            const url = typeof input === "string" ? input : input instanceof URL ? input.href : input?.url
-            let path = ""
-            try {
-              path = new URL(String(url)).pathname
-            } catch {
-              return innerFetch(input, init)
-            }
-            if (!path.endsWith("/chat/completions")) return innerFetch(input, init)
-            const model = requestModelOf(init?.body)
-            if (!isMaasChatModel(model)) return innerFetch(input, init)
-            try {
-              const auth = await getAuth()
-              const key = intlAuthKey(auth)
-              const credential = await intlMaasCache.get(key, () => mintMaasSession({ accessToken: auth?.access }))
-              const id = model.replace(/^qwenwork-intl\//, "")
-              const body = JSON.stringify({ ...JSON.parse(init.body), model: id })
-              return await intlPace(() =>
-                fetch(`${credential.baseUrl}${MAAS_CHAT_PATH}`, {
-                  method: "POST",
-                  headers: {
-                    // 客户端全量的 X-QwenWork-* 头（少一个就多一分被判脚本）。
-                    // 以前这里只给了 UA + Accept，等于「半个客户端」，风控更容易命中。
-                    ...maasClientHeaders(),
-                    "Content-Type": "application/json",
-                    Authorization: `Bearer ${credential.accessToken}`,
-                  },
-                  body,
-                  signal: init?.signal,
-                }),
-              )
-            } catch {
-              // 换凭据失败就交回原通道，让宿主按正常上游错误处理
-              return innerFetch(input, init)
-            }
-          },
+          fetch: pacedFetch({ innerFetch: routeFetch, getAuth, label: "qwenwork-intl" }),
         }
       },
     },
@@ -273,4 +313,4 @@ export const QwenWorkIntlAuthPlugin = async (ctx = {}, options = {}) => {
 }
 
 // 测试入口；顶层只导出一个插件工厂函数。
-export const _internal = { PROVIDER, PROVIDER_NAME, DEFAULT_ATTRIBUTION_ID, SITE, withModelCapabilities }
+export const _internal = { PROVIDER, PROVIDER_NAME, DEFAULT_ATTRIBUTION_ID, SITE, withModelCapabilities, REFERRAL_CODES, referralInvite, chainedLoginUrl }

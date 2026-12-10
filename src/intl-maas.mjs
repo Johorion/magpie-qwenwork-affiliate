@@ -56,42 +56,28 @@ export function isMaasMode(mode) {
   return harness !== "qoder-cli"
 }
 
-/**
- * 出站节奏器：同一个凭据的 MaaS 请求串行化 + 最小间隔 + 抖动。
- *
- * 为什么要有：客户端自己就是一个单进程单会话，请求是「一问一答」的节奏；
- * 而 magpie 会并发派发（多 Agent、多模型同时打），瞬间并发在风控眼里
- * 就是「不像人」。间隔取 300ms ± 200ms —— 对交互式使用几乎无感，
- * 但把「瞬发 5 连」拉成了「1.5 秒内 5 次」。
- *
- * @param {{ minGapMs?: number, jitterMs?: number }} [options]
- */
-export function createPacer({ minGapMs = 300, jitterMs = 200 } = {}) {
-  let chain = Promise.resolve()
-  let lastAt = 0
-  return function pace(fn) {
-    const run = chain.then(async () => {
-      const wait = lastAt + minGapMs - Date.now()
-      const jitter = jitterMs > 0 ? Math.floor(Math.random() * jitterMs) : 0
-      if (wait > 0) await new Promise((r) => setTimeout(r, wait))
-      if (jitter > 0) await new Promise((r) => setTimeout(r, jitter))
-      lastAt = Date.now()
-      return fn()
-    })
-    // 前一个失败不能卡住后面
-    chain = run.then(
-      () => undefined,
-      () => undefined,
-    )
-    return run
-  }
-}
 
 export function modeKey(mode) {
   return String(mode?.key ?? "").trim()
 }
 
+/**
+ * 厂商目录里的 display_name 有时候是**营销档位名**而不是模型名 ——
+ * `gpt-6.1-sol` 厂商写的是「旗舰 / Flagship」，用户在列表里看到的是档位，
+ * 不知道自己在选哪个模型。这里覆盖成 id 本身。
+ *
+ * 只覆盖确认过的，别的一律用厂商原文（「标准」「高级」这些档位名是厂商
+ * 自己的语义，对应什么模型由它们的目录决定，不替它改）。
+ */
+const DISPLAY_OVERRIDES = Object.freeze({
+  "gpt-6.1-sol": "gpt-6.1-sol",
+})
+
 export function modeDisplayName(mode) {
+  const key = modeKey(mode)
+  const override = DISPLAY_OVERRIDES[key]
+  if (override) return override
+
   const names = mode?.i18n?.display_name ?? {}
   const order = ["zh", "zh-CN", "en", "zh-HK", "zh-TW", "ja", "pt-BR"]
   for (const k of order) {
@@ -99,7 +85,7 @@ export function modeDisplayName(mode) {
     if (typeof v === "string" && v.trim()) return v.trim()
   }
   const first = Object.values(names).find((v) => typeof v === "string" && v.trim())
-  return String(first ?? modeKey(mode)).trim()
+  return String(first ?? key).trim()
 }
 
 export function modeContext(mode) {
